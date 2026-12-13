@@ -35,16 +35,13 @@ namespace BeachHero
         [SerializeField] private SkinController skinController;
         [SerializeField] private LevelFailDelay[] levelFailDelays;
 
-        [Tooltip("The Index Starts from 0")]
-        private int highestCompletedLevelIndex;
-
         private GameState gameState = GameState.NotStarted;
         private GameState previousGameState = GameState.NotStarted;
 
         #region Properties
         public GameState GameState => gameState;
         public GameState PreviousGameState => previousGameState;
-        public int HighestCompletedLevelIndex => highestCompletedLevelIndex;
+        public int HighestCompletedLevelIndex => (SaveSystem.CurrentData?.highestCompletedLevel ?? IntUtils.DEFAULT_LEVEL) - 1;
         public PoolController PoolManager => poolManager;
         public LevelController LevelController => levelController;
         public PowerupController PowerupController => powerupController;
@@ -73,6 +70,7 @@ namespace BeachHero
         }
         private void OnDestroy()
         {
+            SaveSystem.CloudProgressMerged -= ApplyCloudProgress;
             poolManager.Reset();
         }
         #endregion
@@ -80,14 +78,13 @@ namespace BeachHero
         #region Initialization
         public void Init()
         {
-            highestCompletedLevelIndex = LoadHighestCompletedLevelNumber() - 1;
+            SaveSystem.CloudProgressMerged += ApplyCloudProgress;
             powerupController.Init();
             storeController.Init();
         }
         public void SpawnLevel()
         {
-            highestCompletedLevelIndex = LoadHighestCompletedLevelNumber() - 1;
-            InitializeLevel(highestCompletedLevelIndex);
+            InitializeLevel(HighestCompletedLevelIndex);
             UIController.GetInstance.ScreenEvent(ScreenType.MainMenu, UIScreenEvent.Open);
         }
         private void InitializeLevel(int levelIndex)
@@ -137,8 +134,7 @@ namespace BeachHero
             }
             if (LevelController.CurrentLevelIndex == HighestCompletedLevelIndex)
             {
-                highestCompletedLevelIndex++;
-                SaveSystem.CurrentData.highestCompletedLevel = highestCompletedLevelIndex + 1;
+                SaveSystem.CurrentData.highestCompletedLevel++;
                 SaveSystem.SaveGameData();
             }
         }
@@ -194,9 +190,11 @@ namespace BeachHero
         {
             levelController.StartState(levelDatabaseSO.GetLevelByIndex(levelIndex), levelIndex);
         }
-        private int LoadHighestCompletedLevelNumber()
+        private void ApplyCloudProgress()
         {
-            return SaveSystem.CurrentData.highestCompletedLevel;
+            levelDatabaseSO.Init();
+            powerupController.Init();
+            MapController.GetInstance?.RefreshProgress();
         }
         #endregion
 

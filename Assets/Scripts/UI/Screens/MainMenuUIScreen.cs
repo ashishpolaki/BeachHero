@@ -86,6 +86,7 @@ namespace BeachHero
 
         private void AddListeners()
         {
+            SaveSystem.CloudProgressMerged += ShowBoatCustomisationNotificationBadge;
             if (boatCustomisationButton != null) boatCustomisationButton.OnButtonReleased += (OnBoatCustomisationButtonClicked);
             if (playButton != null) playButton.OnButtonReleased += OnPlayButtonClicked;
             if (storeButton != null) storeButton.OnButtonReleased += (OnStoreButtonClicked);
@@ -99,6 +100,7 @@ namespace BeachHero
 
         private void RemoveListeners()
         {
+            SaveSystem.CloudProgressMerged -= ShowBoatCustomisationNotificationBadge;
             if (boatCustomisationButton != null) boatCustomisationButton.OnButtonReleased -= (OnBoatCustomisationButtonClicked);
             if (playButton != null) playButton.OnButtonReleased -= OnPlayButtonClicked;
             if (storeButton != null) storeButton.OnButtonReleased -= (OnStoreButtonClicked);

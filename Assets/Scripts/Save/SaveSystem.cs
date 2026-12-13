@@ -4,6 +4,7 @@ namespace BeachHero
 {
     public class SaveSystem : MonoBehaviour
     {
+        public static event System.Action CloudProgressMerged;
         public static GameData CurrentData { get; private set; }
 
         public static void Init()
@@ -74,6 +75,7 @@ namespace BeachHero
             }
 
             SaveGameData();
+            if (cloudData != null) CloudProgressMerged?.Invoke();
         }
         #endregion
 

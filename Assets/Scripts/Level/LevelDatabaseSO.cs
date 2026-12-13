@@ -133,6 +133,9 @@ namespace BeachHero
             int currentLevelIndex = GameController.GetInstance.HighestCompletedLevelIndex;
             for (int i = 0; i < levelDatas.Count; i++)
             {
+                LevelSaveData saved = SaveSystem.CurrentData.GetLevelData(i);
+                levelDatas[i].StarsEarned = saved?.starsEarned ?? 0;
+                levelDatas[i].Score = saved?.highScore ?? 0;
                 if (i < currentLevelIndex)
                 {
                     levelDatas[i].SetState(LevelVisualState.Completed);
@@ -152,14 +155,6 @@ namespace BeachHero
                 else
                 {
                     levelDatas[i].SetState(LevelVisualState.Locked);
-                }
-
-                // Read level stars and score directly from GameData:
-                LevelSaveData savedLevel = SaveSystem.CurrentData.GetLevelData(i);
-                if (savedLevel != null)
-                {
-                    levelDatas[i].StarsEarned = savedLevel.starsEarned;
-                    levelDatas[i].Score = savedLevel.highScore;
                 }
             }
         }

@@ -462,6 +462,16 @@ namespace BeachHero
         #endregion
 
         #region Initialization
+        public void RefreshProgress()
+        {
+            isLevelsInit = false;
+            if (GameController.GetInstance.GameState == GameState.Map)
+            {
+                SyncCharacterToLevel();
+                InitializeMapVisuals();
+            }
+        }
+
         public void InitializeMapVisuals()
         {
             CenterCameraToCurrentLevel();

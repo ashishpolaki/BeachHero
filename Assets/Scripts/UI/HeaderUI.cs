@@ -29,12 +29,17 @@ namespace BeachHero
                 GameController.GetInstance.PowerupController.OnBalanceChange += OnPowerupBalanceChange;
                 GameController.GetInstance.StoreController.OnCoinsBalanceChange += OnGameCurrencyBalanceChange;
             }
+            SetupAddButton(addShieldButton);
+            SetupAddButton(addGameCurrencyButton);
+            SetupAddButton(addSpeedBoostButton);
+            SaveSystem.CloudProgressMerged += UpdateBalances;
             UpdateBalances();
             uiScreenTextStyler.ApplyStyle();
         }
 
         private void OnDisable()
         {
+            SaveSystem.CloudProgressMerged -= UpdateBalances;
             if (GameController.GetInstance != null)
             {
                 GameController.GetInstance.PowerupController.OnBalanceChange -= OnPowerupBalanceChange;
@@ -54,7 +59,6 @@ namespace BeachHero
             {
                 // Game Currency: Always visible
                 gameCurrencyBalanceObject.SetActive(true);
-                SetupAddButton(addGameCurrencyButton);
                 UpdateText(gameCurrencyBalanceText, store.CoinsBalance);
             }
 
@@ -65,7 +69,6 @@ namespace BeachHero
                 shieldBalanceObject.SetActive(isMagnetUnlocked);
                 if (isMagnetUnlocked)
                 {
-                    SetupAddButton(addShieldButton);
                     UpdateText(shieldBalanceText, GameController.GetInstance.PowerupController.ShieldBalance);
                 }
             }
@@ -77,7 +80,6 @@ namespace BeachHero
                 speedBoostBalanceObject.SetActive(isSpeedBoostUnlocked);
                 if (isSpeedBoostUnlocked)
                 {
-                    SetupAddButton(addSpeedBoostButton);
                     UpdateText(speedBoostBalanceText, GameController.GetInstance.PowerupController.SpeedBoostBalance);
                 }
             }
