@@ -14,8 +14,6 @@ namespace BeachHero
     {
         #region Private variables
         private List<PowerupType> currentActivePowerupList = new List<PowerupType>();
-        private int speedBoostBalance;
-        private int shieldBalance;
         #endregion
 
         #region Actions
@@ -27,10 +25,9 @@ namespace BeachHero
         public List<PowerupType> CurrentActivePowerupList => currentActivePowerupList;
         public int SpeedBoostBalance
         {
-            get => speedBoostBalance;
+            get => SaveSystem.CurrentData.speedBoostBalance;
             private set
             {
-                speedBoostBalance = value;
                 SaveSystem.CurrentData.speedBoostBalance = value;
                 SaveSystem.SaveGameData();
                 PlayGamesController.GetInstance.SaveDataInCloud();
@@ -39,10 +36,9 @@ namespace BeachHero
         }
         public int ShieldBalance
         {
-            get => shieldBalance;
+            get => SaveSystem.CurrentData.shieldBalance;
             private set
             {
-                shieldBalance = value;
                 SaveSystem.CurrentData.shieldBalance = value;
                 SaveSystem.SaveGameData();
                 PlayGamesController.GetInstance.SaveDataInCloud();
@@ -54,12 +50,8 @@ namespace BeachHero
         #region Init
         public void Init()
         {
-            InitBalances();
-        }
-        private void InitBalances()
-        {
-            speedBoostBalance = SaveSystem.CurrentData.speedBoostBalance;
-            shieldBalance = SaveSystem.CurrentData.shieldBalance;
+            OnBalanceChange?.Invoke(PowerupType.SpeedBoost);
+            OnBalanceChange?.Invoke(PowerupType.Shield);
         }
         #endregion
 

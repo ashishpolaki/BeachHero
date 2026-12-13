@@ -1055,13 +1055,28 @@ namespace GooglePlayGames.Android
         {
             if (!IsAuthenticated())
             {
+                OurUtils.Logger.w("Leaderboard submission skipped: player is signed out.");
                 InvokeCallbackOnGameThread(callback, false);
+                return;
             }
 
             using (var client = getLeaderboardsClient())
+            using (var task = client.Call<AndroidJavaObject>("submitScoreImmediate", leaderboardId, score))
             {
-                client.Call("submitScore", leaderboardId, score);
-                InvokeCallbackOnGameThread(callback, true);
+                AndroidTaskUtils.AddOnCompleteListener<AndroidJavaObject>(task, completed =>
+                {
+                    bool success = completed.Call<bool>("isSuccessful");
+                    if (!success)
+                    {
+                        using (var error = completed.Call<AndroidJavaObject>("getException"))
+                        {
+                            string reason = completed.Call<bool>("isCanceled") ? "cancelled"
+                                : error?.Call<string>("toString") ?? "no exception supplied";
+                            OurUtils.Logger.w($"Leaderboard submission failed ({leaderboardId}, score {score}): {reason}");
+                        }
+                    }
+                    InvokeCallbackOnGameThread(callback, success);
+                });
             }
         }
 

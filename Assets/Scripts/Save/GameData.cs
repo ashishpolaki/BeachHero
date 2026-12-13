@@ -59,6 +59,7 @@ namespace BeachHero
         public bool isWelcomeMessageShown;
         public bool isRateUsShown;
         public bool noAdsPurchased;
+        public List<string> fulfilledStoreOrders = new List<string>();
 
         // Customization & Boats
         public bool isBoatNotificationShown;
@@ -155,6 +156,21 @@ namespace BeachHero
             {
                 levelProgress.Add(new LevelSaveData(levelIndex, stars, score));
             }
+        }
+        public void RecalculateTotalScore()
+        {
+            totalScore = 0;
+            if (levelProgress != null)
+            {
+                foreach (var levelData in levelProgress)
+                {
+                    if (levelData != null)
+                    {
+                        totalScore += levelData.highScore;
+                    }
+                }
+            }
+            DebugUtils.Log($"[GameData] Total score recalculated: {totalScore}");
         }
         #endregion
 
@@ -275,6 +291,12 @@ namespace BeachHero
             isRateUsShown = isRateUsShown || cloudData.isRateUsShown;
             noAdsPurchased = noAdsPurchased || cloudData.noAdsPurchased;
             coins = Mathf.Max(coins, cloudData.coins);
+            if (cloudData.fulfilledStoreOrders != null)
+            {
+                fulfilledStoreOrders ??= new List<string>();
+                foreach (string order in cloudData.fulfilledStoreOrders)
+                    if (!fulfilledStoreOrders.Contains(order)) fulfilledStoreOrders.Add(order);
+            }
 
             // Level Progress: Keep highest stars & score per level, ensuring highestCompletedLevel accounts for all level entries
             if (cloudData.levelProgress != null)
@@ -290,17 +312,7 @@ namespace BeachHero
             }
 
             // Total Score will be total of all level scores, so recalculate after merging levels
-            totalScore = 0;
-            if (levelProgress != null)
-            {
-                foreach (var levelData in levelProgress)
-                {
-                    if (levelData != null)
-                    {
-                        totalScore += levelData.highScore;
-                    }
-                }
-            }
+            RecalculateTotalScore();
 
             // Boats & Colors: Merge union of all unlocks
             if (cloudData.boats != null)

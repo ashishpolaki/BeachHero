@@ -189,14 +189,8 @@ namespace BeachHero
                 SaveSystem.CurrentData.SetLevelProgress(levelIndex, levelDatas[levelIndex].StarsEarned, levelDatas[levelIndex].Score);
             }
 
-            int totalScore = 0;
-            for (int i = 0; i < levelDatas.Count; i++)
-            {
-                totalScore += levelDatas[i].Score;
-            }
-            SaveSystem.CurrentData.totalScore = totalScore;
+            SaveSystem.CurrentData.RecalculateTotalScore();
             SaveSystem.SaveGameData();
-            PlayGamesController.GetInstance.SaveDataInCloud();
         }
         #endregion
     }

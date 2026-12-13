@@ -66,14 +66,7 @@ namespace BeachHero
         public int CoinsBalance
         {
             get => SaveSystem.CurrentData != null ? SaveSystem.CurrentData.coins : IntUtils.DEFAULT_COINS_BALANCE;
-            private set
-            {
-                coinBalance = value;
-                SaveSystem.CurrentData.coins = coinBalance;
-                SaveSystem.SaveGameData();
-                PlayGamesController.GetInstance.SaveDataInCloud();
-                OnCoinsBalanceChange?.Invoke();
-            }
+            private set => SetCoinsBalance(value, true);
         }
         #endregion
 
@@ -103,7 +96,7 @@ namespace BeachHero
             m_StoreController.OnPurchasesFetched += OnPurchasesFetched;
             m_StoreController.OnPurchasesFetchFailed += OnPurchasesFetchFailed;
             m_StoreController.OnPurchaseDeferred += OnPurchaseDeferred;
-            m_StoreController.OnPurchaseConfirmed += OnPUrchaseConfirm;
+
 
             // Add Real Money Products from Store Database
             var catalogProvider = new CatalogProvider();
@@ -204,47 +197,44 @@ namespace BeachHero
         //Purchase methods
         private void OnPurchasePending(PendingOrder order)
         {
-            if (currentPurchaseItemType == PurchaseItemType.StoreProduct)
+            string transactionId = order.Info.TransactionID;
+            var items = order.CartOrdered.Items();
+            if (string.IsNullOrEmpty(transactionId) || string.IsNullOrEmpty(order.Info.Receipt) ||
+                items.Count == 0 || items.Any(item => GetRealMoneyProduct(item.Product.definition.id) == null))
             {
-                string receipt = order.Info.Receipt;
-                if (string.IsNullOrEmpty(receipt))
-                {
-                    DebugUtils.LogError("Receipt is null or empty for Store Product purchase.");
-                    return;
-                }
-                var product = order.CartOrdered.Items().FirstOrDefault()?.Product;
-                if (product == null)
-                {
-                    DebugUtils.LogError("Product is null for Store Product purchase.");
-                    return;
-                }
-                m_StoreController.ConfirmPurchase(order);
+                DebugUtils.LogError("Pending purchase has no receipt, transaction ID, or matching store product.");
+                return;
             }
-            //else if (currentPurchaseItemType == PurchaseItemType.BoatSkin)
-            //{
-            //    GameController.GetInstance.SkinController.UnlockBoatSkin(currentIndex);
-            //}
-        }
-        private void OnPUrchaseConfirm(Order confirmedOrder)
-        {
-            int quantity = GetPurchaseQuantity(confirmedOrder);
-            StoreItemBought(quantity);
-        }
-        private int GetPurchaseQuantity(Order confirmedOrder)
-        {
-            int quantity = 1; // Default quantity
-            string receipt = confirmedOrder.Info.Receipt;
-            if (!string.IsNullOrEmpty(receipt))
+
+            var data = SaveSystem.CurrentData;
+            data.fulfilledStoreOrders ??= new List<string>();
+            if (!data.fulfilledStoreOrders.Contains(transactionId))
             {
-                var paydata = JsonUtility.FromJson<IAPPayData>(receipt);
-                if (paydata.Store != "fake")
+                int googleQuantity = GooglePurchaseQuantity(order);
+                foreach (var item in items)
                 {
-                    IAPPayload payload = JsonUtility.FromJson<IAPPayload>(paydata.Payload);
-                    IAPPayloadData payloadData = JsonUtility.FromJson<IAPPayloadData>(payload.json);
-                    quantity = payloadData.quantity;
+                    var product = GetRealMoneyProduct(item.Product.definition.id);
+                    int quantity = items.Count == 1 ? Math.Max(item.Quantity, googleQuantity) : item.Quantity;
+                    ApplyRewards(data, product.rewards, quantity);
                 }
+                data.fulfilledStoreOrders.Add(transactionId);
             }
-            return quantity;
+
+            // Persist both the rewards and their transaction ID before acknowledging delivery.
+            SavePurchase();
+            if (items.Any(item => item.Product.definition.id == "no_ads")) NoAdsPurchased();
+            m_StoreController.ConfirmPurchase(order);
+            OnStoreItemPurchaseAction?.Invoke(true);
+        }
+
+        private static int GooglePurchaseQuantity(PendingOrder order)
+        {
+            // This SDK can construct a Google cart with quantity 1 even for multi-quantity orders.
+            var receipt = JsonUtility.FromJson<IAPPayData>(order.Info.Receipt);
+            if (receipt?.Store != "GooglePlay" || string.IsNullOrEmpty(receipt.Payload)) return 1;
+            var payload = JsonUtility.FromJson<IAPPayload>(receipt.Payload);
+            if (string.IsNullOrEmpty(payload?.json)) return 1;
+            return Math.Max(1, JsonUtility.FromJson<IAPPayloadData>(payload.json).quantity);
         }
 
         private void OnPurchaseDeferred(DeferredOrder deferredOrder)
@@ -288,42 +278,40 @@ namespace BeachHero
         #region Purchase with Coins
         public void BuyStoreItemWithCoins(int index)
         {
-            currentIndex = index;
-            var storeItem = GetCoinsProduct(currentIndex);
-            if (storeItem != null && CoinsBalance >= storeItem.gameCurrencyCost)
-            {
-                StoreItemBoughtWithCoins();
-                DeductCoinsBalance(storeItem.gameCurrencyCost);
-            }
-            else
+            var product = GetCoinsProduct(index);
+            if (product == null || CoinsBalance < product.gameCurrencyCost)
             {
                 HandleInSufficientCoins();
+                return;
+            }
+
+            var data = SaveSystem.CurrentData;
+            data.coins -= product.gameCurrencyCost;
+            ApplyRewards(data, product.rewards, 1);
+            SavePurchase();
+            OnStoreItemPurchaseAction?.Invoke(true);
+        }
+
+        private static void ApplyRewards(GameData data, StoreReward[] rewards, int quantity)
+        {
+            foreach (var reward in rewards)
+            {
+                switch (reward.itemType)
+                {
+                    case StoreItemType.Shield: data.shieldBalance += reward.quantity * quantity; break;
+                    case StoreItemType.SpeedBoost: data.speedBoostBalance += reward.quantity * quantity; break;
+                    case StoreItemType.Coins: data.coins += reward.quantity * quantity; break;
+                    case StoreItemType.NoAds: data.noAdsPurchased = true; break;
+                }
             }
         }
 
-        private void StoreItemBoughtWithCoins()
+        private void SavePurchase()
         {
-            var storeItem = GetCoinsProduct(currentIndex);
-            //Show Purchase Dialog
-            if (storeItem != null)
-            {
-                for (int i = 0; i < storeItem.rewards.Length; i++)
-                {
-                    var reward = storeItem.rewards[i];
-
-                    switch (reward.itemType)
-                    {
-                        case StoreItemType.Shield:
-                            GameController.GetInstance.PowerupController.UpdatePowerupBalance(PowerupType.Shield, reward.quantity);
-                            break;
-
-                        case StoreItemType.SpeedBoost:
-                            GameController.GetInstance.PowerupController.UpdatePowerupBalance(PowerupType.SpeedBoost, reward.quantity);
-                            break;
-                    }
-                }
-                OnStoreItemPurchaseAction?.Invoke(true);
-            }
+            SaveSystem.SaveGameData();
+            PlayGamesController.GetInstance.SaveDataInCloud();
+            GameController.GetInstance.PowerupController.Init();
+            OnCoinsBalanceChange?.Invoke();
         }
 
         #region Boats
@@ -363,11 +351,26 @@ namespace BeachHero
         #endregion
 
         #region Coins Balance Management
-        public void IncrementCoinsBalance(int amount)
+        public void IncrementCoinsBalance(int amount, bool saveToCloud = true)
         {
-            CoinsBalance += amount;
+            SetCoinsBalance(CoinsBalance + amount, saveToCloud);
             DebugUtils.Log($"Game currency balance increased by {amount}. New balance: {CoinsBalance}");
         }
+
+        private void SetCoinsBalance(int value, bool saveToCloud)
+        {
+            coinBalance = value;
+            SaveSystem.CurrentData.coins = coinBalance;
+            SaveSystem.SaveGameData();
+
+            if (saveToCloud)
+            {
+                PlayGamesController.GetInstance.SaveDataInCloud();
+            }
+
+            OnCoinsBalanceChange?.Invoke();
+        }
+
         public void DeductCoinsBalance(int cost)
         {
             if (CoinsBalance >= cost)
@@ -403,40 +406,6 @@ namespace BeachHero
             //}
         }
 
-        private void StoreItemBought(int quantity)
-        {
-            var storeItem = GetRealMoneyProduct(currentIndex);
-            //Show Purchase Dialog
-            if (storeItem != null)
-            {
-                for (int i = 0; i < storeItem.rewards.Length; i++)
-                {
-                    var reward = storeItem.rewards[i];
-
-
-                    switch (reward.itemType)
-                    {
-                        case StoreItemType.Shield:
-                            GameController.GetInstance.PowerupController.UpdatePowerupBalance(PowerupType.Shield, reward.quantity * quantity);
-                            break;
-
-                        case StoreItemType.SpeedBoost:
-                            GameController.GetInstance.PowerupController.UpdatePowerupBalance(PowerupType.SpeedBoost, reward.quantity * quantity);
-                            break;
-
-                        case StoreItemType.Coins:
-                            CoinsBalance += (reward.quantity * quantity);
-                            break;
-
-                        case StoreItemType.NoAds:
-                            NoAdsPurchased();
-                            break;
-                    }
-                }
-                OnStoreItemPurchaseAction?.Invoke(true);
-            }
-        }
-
         public void RetryPurchase()
         {
             if (currentPurchaseItemType == PurchaseItemType.BoatSkin)
@@ -452,6 +421,12 @@ namespace BeachHero
 
         public void NoAdsPurchased()
         {
+            if (!SaveSystem.CurrentData.noAdsPurchased)
+            {
+                SaveSystem.CurrentData.noAdsPurchased = true;
+                SaveSystem.SaveGameData();
+                PlayGamesController.GetInstance.SaveDataInCloud();
+            }
             SaveSystem.SaveBool(StringUtils.NO_ADS_PURCHASED, true);
             OnNoAdsPurchased?.Invoke();
         }

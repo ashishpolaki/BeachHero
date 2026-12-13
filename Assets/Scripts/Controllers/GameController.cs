@@ -140,7 +140,6 @@ namespace BeachHero
                 highestCompletedLevelIndex++;
                 SaveSystem.CurrentData.highestCompletedLevel = highestCompletedLevelIndex + 1;
                 SaveSystem.SaveGameData();
-                PlayGamesController.GetInstance.SaveDataInCloud();
             }
         }
         public void OnLevelWin()
@@ -175,6 +174,8 @@ namespace BeachHero
         public void LevelWinFeedback()
         {
             levelController.SaveCurrentLevelProgress();
+            storeController.IncrementCoinsBalance(levelController.CoinCount, false);
+            PlayGamesController.GetInstance.SaveDataInCloud();
             UIController.GetInstance.ScreenEvent(ScreenType.Results, UIScreenEvent.Open, ScreenTabType.LevelWin);
             AudioController.GetInstance.PlaySound(AudioType.LevelWin);
         }

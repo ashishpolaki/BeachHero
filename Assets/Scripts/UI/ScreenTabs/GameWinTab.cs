@@ -54,7 +54,7 @@ namespace BeachHero
             collectedGameCurrencyText.text = $"You Earned {collectedGameCurrency}";
             SetStars();
             SetADGameCurrency();
-            SetGameCurrencyBalance(collectedGameCurrency);
+            gameCurrencyBalanceText.text = GameController.GetInstance.StoreController.CoinsBalance.ToString();
         }
         private void SetStars()
         {

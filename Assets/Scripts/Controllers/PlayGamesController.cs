@@ -17,10 +17,24 @@ namespace BeachHero
         private const string fileName = "BeachHeroSaveFile";
         private const float AUTH_TIMEOUT = 5f;
         private const float SIGNIN_TIMEOUT = 10f;
-        private const float LOAD_TIMEOUT = 5f;
+        private const int CloudTimeoutMs = 10000;
+        private const float RetryDelaySeconds = 10f;
+
+        private Task activeSync;
+        private bool syncRequested;
+        private bool wasOffline;
+        private bool recovering;
+        private float retryAt = float.PositiveInfinity;
+        private string lastCloudJson;
+        private Task scoreSubmission;
+        private bool openingLeaderboard;
+        private string leaderboardPlayer;
+        private int submittedTotal;
+        private float scoreRetryAt = float.PositiveInfinity;
 
         #region Properties
-        public bool IsAuthenticated => PlayGamesPlatform.Instance != null && PlayGamesPlatform.Instance.IsAuthenticated();
+        // Reading Instance constructs the Android client and starts the native SDK.
+        public bool IsAuthenticated => NetworkController.IsInternetAvailable && PlayGamesPlatform.Instance.IsAuthenticated();
         public string UserId => IsAuthenticated ? PlayGamesPlatform.Instance.GetUserId() : string.Empty;
         public string DisplayName => IsAuthenticated ? PlayGamesPlatform.Instance.GetUserDisplayName() : string.Empty;
         #endregion
@@ -28,9 +42,16 @@ namespace BeachHero
         #region Initialization & Authentication
         public void InitializeGPGS()
         {
+            TryInitializeGPGS();
+        }
+
+        private bool TryInitializeGPGS()
+        {
+            if (!NetworkController.IsInternetAvailable) return false;
             PlayGamesPlatform.DebugLogEnabled = debugLogEnabled;
             PlayGamesPlatform.Activate();
             DebugUtils.Log("[PlayGamesController] GPGS Initialized.");
+            return true;
         }
 
         /// <summary>
@@ -39,7 +60,7 @@ namespace BeachHero
         /// </summary>
         public async Task<bool> AutoAuthenticateAsync()
         {
-            InitializeGPGS();
+            if (!TryInitializeGPGS()) return false;
 
             bool isAuthDone = false;
             bool isAuthSuccess = false;
@@ -77,22 +98,28 @@ namespace BeachHero
             if (!isAuthDone)
             {
                 DebugUtils.LogWarning("[PlayGamesController] Auto-Auth timed out after 5 seconds.");
-                isAuthSuccess = false;
-                return isAuthSuccess;
+                retryAt = Time.unscaledTime + RetryDelaySeconds;
+                return false;
             }
 
             if (isAuthSuccess)
             {
-                // Load and merge cloud data (has its own 5s timeout internally)
                 await LoadDataFromCloud();
             }
-
+            else
+            {
+                retryAt = Time.unscaledTime + RetryDelaySeconds;
+            }
             return isAuthSuccess;
         }
 
         public async void SignInASync(Action<bool> onComplete = null)
         {
-            InitializeGPGS();
+            if (!TryInitializeGPGS())
+            {
+                onComplete?.Invoke(false);
+                return;
+            }
             bool isAuthSuccess = false;
             bool isAuthDone = false;
 
@@ -109,7 +136,6 @@ namespace BeachHero
                     if (isAuthSuccess)
                     {
                         DebugUtils.Log($"[PlayGamesController] Sign-in Successful: {DisplayName} ({UserId})");
-                        SaveSystem.SaveInt(StringUtils.AUTH_LOGIN_TYPE, 1); // 1 = GPGS
                     }
                     else
                     {
@@ -138,6 +164,7 @@ namespace BeachHero
 
             if (isAuthSuccess)
             {
+                SaveSystem.SaveInt(StringUtils.AUTH_LOGIN_TYPE, 1);
                 await LoadDataFromCloud();
             }
 
@@ -148,39 +175,67 @@ namespace BeachHero
         #region Leaderboards
         public void SubmitScore()
         {
-            if (!NetworkController.IsInternetAvailable)
-            {
-                return;
-            }
-
-            int totalScore = SaveSystem.CurrentData.totalScore;
-
-            if (string.IsNullOrEmpty(leaderboardID))
-            {
-                DebugUtils.LogError("[PlayGamesController] Leaderboard ID not set in Inspector");
-                return;
-            }
-
-            if (!IsAuthenticated)
-            {
-                DebugUtils.LogWarning("[PlayGamesController] User not authenticated.");
-                return;
-            }
-
-            PlayGamesPlatform.Instance.ReportScore(totalScore, leaderboardID, success =>
-            {
-                if (success)
-                {
-                    DebugUtils.Log($"[PlayGamesController] Score {totalScore} submitted successfully.");
-                }
-                else
-                {
-                    DebugUtils.LogError("[PlayGamesController] Failed to submit score.");
-                }
-            });
+            _ = SyncLeaderboard();
         }
 
-        public void ShowLeaderboardUI()
+        private Task SyncLeaderboard()
+        {
+            if (!IsAuthenticated || SaveSystem.CurrentData == null) return Task.CompletedTask;
+            if (string.IsNullOrEmpty(leaderboardID))
+            {
+                DebugUtils.LogError("[PlayGamesController] Leaderboard ID missing.");
+                return Task.CompletedTask;
+            }
+            string player = UserId;
+            if (leaderboardPlayer != player)
+            {
+                leaderboardPlayer = player;
+                submittedTotal = 0;
+            }
+            if (SaveSystem.CurrentData.totalScore <= submittedTotal) return Task.CompletedTask;
+            return scoreSubmission ??= ReportLatestTotal(player);
+        }
+
+        private async Task ReportLatestTotal(string player)
+        {
+            await Task.Yield();
+            try
+            {
+                while (IsAuthenticated && UserId == player && SaveSystem.CurrentData.totalScore > submittedTotal)
+                {
+                    int total = SaveSystem.CurrentData.totalScore;
+                    var response = new TaskCompletionSource<bool>();
+                    PlayGamesPlatform.Instance.ReportScore(total, leaderboardID, ok => response.TrySetResult(ok));
+                    if (await Task.WhenAny(response.Task, Task.Delay(CloudTimeoutMs)) != response.Task)
+                    {
+                        scoreRetryAt = Time.unscaledTime + RetryDelaySeconds;
+                        Debug.LogWarning($"[PlayGamesController] No leaderboard callback within {CloudTimeoutMs / 1000}s for {leaderboardID}, score {total}. Will retry.");
+                        return;
+                    }
+                    if (!await response.Task)
+                    {
+                        // The Android client logs the native failure or cancellation reason.
+                        scoreRetryAt = Time.unscaledTime + RetryDelaySeconds;
+                        return;
+                    }
+                    if (UserId != player) break;
+                    submittedTotal = total;
+                    DebugUtils.Log($"[PlayGamesController] Leaderboard accepted total {total}.");
+                }
+            }
+            catch (Exception ex)
+            {
+                scoreRetryAt = Time.unscaledTime + RetryDelaySeconds;
+                Debug.LogWarning($"[PlayGamesController] Exception submitting to {leaderboardID}: {ex}");
+            }
+            finally
+            {
+                scoreSubmission = null;
+                if (leaderboardPlayer != player) SubmitScore();
+            }
+        }
+
+        public async void ShowLeaderboardUI()
         {
             if (!NetworkController.IsInternetAvailable)
             {
@@ -201,120 +256,192 @@ namespace BeachHero
                 return;
             }
 
-            PlayGamesPlatform.Instance.ShowLeaderboardUI(leaderboardID);
+            if (openingLeaderboard) return;
+            openingLeaderboard = true;
+            try
+            {
+                await SyncLeaderboard();
+                if (IsAuthenticated) PlayGamesPlatform.Instance.ShowLeaderboardUI(leaderboardID);
+            }
+            finally
+            {
+                openingLeaderboard = false;
+            }
         }
         #endregion
 
         #region Save & Load
+        private void Update()
+        {
+            if (!NetworkController.IsInternetAvailable)
+            {
+                wasOffline = true;
+                return;
+            }
+
+            if (wasOffline)
+            {
+                wasOffline = false;
+                lastCloudJson = null;
+                retryAt = Time.unscaledTime;
+            }
+
+            if (Time.unscaledTime >= scoreRetryAt)
+            {
+                scoreRetryAt = float.PositiveInfinity;
+                SubmitScore();
+            }
+
+            if (recovering || activeSync != null || Time.unscaledTime < retryAt) return;
+            retryAt = float.PositiveInfinity;
+            if (SaveSystem.LoadInt(StringUtils.AUTH_LOGIN_TYPE, 0) == 1)
+                RecoverCloudSession();
+        }
+
+        private async void RecoverCloudSession()
+        {
+            recovering = true;
+            try
+            {
+                if (IsAuthenticated)
+                    await RequestSync();
+                else
+                    await AutoAuthenticateAsync();
+            }
+            catch (Exception ex)
+            {
+                DebugUtils.LogWarning($"[PlayGamesController] Reconnect deferred: {ex.Message}");
+                retryAt = Time.unscaledTime + RetryDelaySeconds;
+            }
+            finally
+            {
+                recovering = false;
+            }
+        }
+
         public void SaveDataInCloud()
         {
             if (!NetworkController.IsInternetAvailable)
             {
-                DebugUtils.LogWarning("No internet connection available. Cannot save data to cloud.");
+                wasOffline = true;
                 return;
             }
-
+            if (SaveSystem.LoadInt(StringUtils.AUTH_LOGIN_TYPE, 0) != 1) return;
             if (!IsAuthenticated)
             {
-                DebugUtils.LogWarning("User is not authenticated to Google Play Services");
+                retryAt = Time.unscaledTime + RetryDelaySeconds;
                 return;
             }
-
-            ISavedGameClient savedGameClient = PlayGamesPlatform.Instance.SavedGame;
-            savedGameClient.OpenWithAutomaticConflictResolution(fileName, DataSource.ReadCacheOrNetwork, ConflictResolutionStrategy.UseMostRecentlySaved,
-                (status, metadata) =>
-                {
-                    if (status != SavedGameRequestStatus.Success)
-                    {
-                        DebugUtils.LogError("Error opening saved game");
-                        return;
-                    }
-
-                    // Get the current game data or create a default one if it doesn't exist
-                    GameData data = SaveSystem.CurrentData ?? GameData.CreateDefault();
-                    string jsonString = data.ToJson();
-                    byte[] savedData = Encoding.UTF8.GetBytes(jsonString);
-
-                    // Update the metadata with a new description (optional)
-                    SavedGameMetadataUpdate updatedMetadata = new SavedGameMetadataUpdate.Builder().WithUpdatedDescription("Saved game at " + DateTime.UtcNow).Build();
-                    savedGameClient.CommitUpdate(metadata, updatedMetadata, savedData, (commitStatus, _) =>
-                        {
-                            bool success = commitStatus == SavedGameRequestStatus.Success;
-                            DebugUtils.Log(success ? "Data saved successfully to cloud" : "Error saving data to cloud");
-                        });
-                });
+            _ = RequestSync();
         }
 
         public async Task<GameData> LoadDataFromCloud()
         {
-            if (!NetworkController.IsInternetAvailable)
+            if (IsAuthenticated)
             {
-                DebugUtils.LogWarning("[PlayGamesController] No internet connection available. Cannot load cloud data.");
-                return SaveSystem.CurrentData;
-            }
-
-            if (!IsAuthenticated)
-            {
-                DebugUtils.LogWarning("[PlayGamesController] User not authenticated. Cannot load cloud data.");
-                return SaveSystem.CurrentData;
-            }
-
-            bool isLoadDone = false;
-
-            ISavedGameClient savedGameClient = PlayGamesPlatform.Instance.SavedGame;
-            savedGameClient.OpenWithAutomaticConflictResolution(fileName, DataSource.ReadCacheOrNetwork, ConflictResolutionStrategy.UseMostRecentlySaved,
-                (status, metadata) =>
-                {
-                    if (status != SavedGameRequestStatus.Success)
-                    {
-                        DebugUtils.LogError("[PlayGamesController] Error opening saved game: " + status);
-                        isLoadDone = true;
-                        return;
-                    }
-
-                    savedGameClient.ReadBinaryData(metadata, (readStatus, data) =>
-                    {
-                        // Return if the read operation failed
-                        if (readStatus != SavedGameRequestStatus.Success)
-                        {
-                            DebugUtils.LogError("[PlayGamesController] Error reading saved game data: " + readStatus);
-                            isLoadDone = true;
-                            return;
-                        }
-
-                        if (data != null && data.Length > 0)
-                        {
-                            string jsonString = Encoding.UTF8.GetString(data);
-                            GameData cloudData = GameData.FromJson(jsonString);
-
-                            if (cloudData != null)
-                            {
-                                // Smart Merge: Merge cloud progress with offline local progress
-                                SaveSystem.MergeAndSaveWithCloudData(cloudData);
-
-                                // Immediately update the cloud with the merged result
-                                SaveDataInCloud();
-                                DebugUtils.Log("[PlayGamesController] Cloud Game data " + jsonString);
-                            }
-                        }
-
-                        isLoadDone = true;
-                    });
-                });
-
-            // Wait for cloud load to finish (Max 5 Seconds Timeout)
-            float loadTimer = 0f;
-
-            while (!isLoadDone && loadTimer < LOAD_TIMEOUT)
-            {
-                await Task.Yield();
-                loadTimer += Time.unscaledDeltaTime;
-            }
-            if (!isLoadDone)
-            {
-                DebugUtils.LogWarning("[PlayGamesController] LoadDataFromCloud timed out after 5s. Proceeding with local data.");
+                lastCloudJson = null;
+                await RequestSync();
             }
             return SaveSystem.CurrentData;
+        }
+
+        private Task RequestSync()
+        {
+            syncRequested = true;
+            return activeSync ??= SyncPendingChanges();
+        }
+
+        private async Task SyncPendingChanges()
+        {
+            // Publish activeSync before running SDK callbacks or accepting another save.
+            await Task.Yield();
+            try
+            {
+                while (syncRequested)
+                {
+                    if (!IsAuthenticated)
+                    {
+                        retryAt = Time.unscaledTime + RetryDelaySeconds;
+                        return;
+                    }
+                    syncRequested = false;
+                    await SyncSnapshot();
+                    retryAt = float.PositiveInfinity;
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugUtils.LogWarning($"[PlayGamesController] Sync deferred: {ex.Message}");
+                retryAt = Time.unscaledTime + RetryDelaySeconds;
+            }
+            finally
+            {
+                activeSync = null;
+                SubmitScore();
+            }
+        }
+
+        private async Task SyncSnapshot()
+        {
+            var client = PlayGamesPlatform.Instance.SavedGame;
+            var metadata = await CloudOperation<ISavedGameMetadata>(done =>
+                client.OpenWithManualConflictResolution(fileName, DataSource.ReadNetworkOnly, true,
+                    MergeConflict, done));
+            var bytes = await CloudOperation<byte[]>(done => client.ReadBinaryData(metadata, done));
+            string cloudJson = Encoding.UTF8.GetString(bytes);
+
+            // An unchanged snapshot is our own previous write. Merging it on every
+            // purchase would refund coins and consumed power-ups during online play.
+            if (cloudJson.Length > 0 && cloudJson != lastCloudJson)
+            {
+                SaveSystem.MergeAndSaveWithCloudData(ParseSnapshot(cloudJson));
+            }
+
+            string localJson = SaveSystem.CurrentData.ToJson();
+            await CloudOperation<ISavedGameMetadata>(done => client.CommitUpdate(metadata,
+                SnapshotUpdate(), Encoding.UTF8.GetBytes(localJson), done));
+            lastCloudJson = localJson;
+            DebugUtils.Log("Data saved successfully to cloud");
+        }
+
+        private static SavedGameMetadataUpdate SnapshotUpdate()
+        {
+            return new SavedGameMetadataUpdate.Builder()
+                .WithUpdatedDescription("Saved at " + DateTime.UtcNow.ToString("O")).Build();
+        }
+
+        private static GameData ParseSnapshot(string json)
+        {
+            return JsonUtility.FromJson<GameData>(json)
+                ?? throw new FormatException("Invalid cloud save");
+        }
+
+        private static void MergeConflict(IConflictResolver resolver, ISavedGameMetadata original,
+            byte[] originalData, ISavedGameMetadata other, byte[] otherData)
+        {
+            if (originalData.Length == 0 || otherData.Length == 0)
+            {
+                resolver.ChooseMetadata(originalData.Length == 0 ? other : original);
+                return;
+            }
+            var merged = ParseSnapshot(Encoding.UTF8.GetString(originalData));
+            merged.MergeWithCloudData(ParseSnapshot(Encoding.UTF8.GetString(otherData)));
+            resolver.ResolveConflict(original, SnapshotUpdate(), Encoding.UTF8.GetBytes(merged.ToJson()));
+        }
+
+        private static async Task<T> CloudOperation<T>(Action<Action<SavedGameRequestStatus, T>> start)
+        {
+            var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            start((status, value) =>
+            {
+                if (status == SavedGameRequestStatus.Success)
+                    completion.TrySetResult(value);
+                else
+                    completion.TrySetException(new InvalidOperationException(status.ToString()));
+            });
+            if (await Task.WhenAny(completion.Task, Task.Delay(CloudTimeoutMs)) != completion.Task)
+                throw new TimeoutException("Saved game operation timed out");
+            return await completion.Task;
         }
         #endregion
     }
