@@ -112,7 +112,7 @@ namespace BeachHero
 
             EditorGUIUtility.systemCopyBuffer = SerializeTransform(transform, CopyMode.LocalTransform);
             lastCopyMode = CopyMode.LocalTransform;
-            Debug.Log($"Copied local transform values from '{transform.name}' to text clipboard.");
+            DebugUtils.Log($"Copied local transform values from '{transform.name}' to text clipboard.");
         }
 
         private void CopyWorldTransformText()
@@ -126,7 +126,7 @@ namespace BeachHero
 
             EditorGUIUtility.systemCopyBuffer = SerializeTransform(transform, CopyMode.WorldTransform);
             lastCopyMode = CopyMode.WorldTransform;
-            Debug.Log($"Copied world transform values from '{transform.name}' to text clipboard.");
+            DebugUtils.Log($"Copied world transform values from '{transform.name}' to text clipboard.");
         }
 
         private void CopyComponent()
@@ -140,7 +140,7 @@ namespace BeachHero
 
             ComponentUtility.CopyComponent(transform);
             lastCopyMode = CopyMode.Component;
-            Debug.Log($"Copied {transform.GetType().Name} component from '{transform.name}'.");
+            DebugUtils.Log($"Copied {transform.GetType().Name} component from '{transform.name}'.");
         }
 
         private void PasteRecentCopy()
@@ -161,7 +161,7 @@ namespace BeachHero
         {
             if (!TryDeserializeTransform(EditorGUIUtility.systemCopyBuffer, out TransformSnapshot snapshot))
             {
-                Debug.LogWarning("Could not paste transform values because the transform clipboard data is unavailable.");
+                DebugUtils.LogWarning("Could not paste transform values because the transform clipboard data is unavailable.");
                 return;
             }
 
@@ -207,7 +207,7 @@ namespace BeachHero
                     continue;
                 }
 
-                Debug.LogWarning($"Could not paste copied component values onto '{transform.name}'.");
+                DebugUtils.LogWarning($"Could not paste copied component values onto '{transform.name}'.");
             }
         }
 

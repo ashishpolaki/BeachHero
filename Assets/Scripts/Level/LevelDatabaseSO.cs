@@ -58,7 +58,7 @@ namespace BeachHero
 
                 if (!string.IsNullOrEmpty(error))
                 {
-                    Debug.LogError($"Failed to rename '{path}' to temp name.\n{error}");
+                    DebugUtils.LogError($"Failed to rename '{path}' to temp name.\n{error}");
                     continue;
                 }
             }
@@ -84,7 +84,7 @@ namespace BeachHero
 
                 if (!string.IsNullOrEmpty(error))
                 {
-                    Debug.LogError($"Failed to rename '{path}' to '{finalName}'.\n{error}");
+                    DebugUtils.LogError($"Failed to rename '{path}' to '{finalName}'.\n{error}");
                     continue;
                 }
 

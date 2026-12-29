@@ -348,7 +348,7 @@ namespace BeachHero
                 }
             }
 
-            Debug.Log(
+            DebugUtils.Log(
                 $"[CoinSceneTool] Kept '{firstCoin.name}' fixed and arranged {coins.Count - 1} following coin(s) with X/Z offsets ({offsetX}, {offsetZ}).");
             controller.ReorderCollectablesFromFixedCoin(coins);
         }
@@ -371,7 +371,7 @@ namespace BeachHero
                 RecordTransformChange(coin);
             }
 
-            Debug.Log(
+            DebugUtils.Log(
                 $"[CoinSceneTool] Applied Y rotation starting at {startY} degrees with a {gapY} degree gap to {coins.Count} coin(s).");
             controller.ReorderCollectablesFromFixedCoin(coins);
         }

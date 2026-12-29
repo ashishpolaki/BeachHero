@@ -428,6 +428,7 @@ namespace BeachHero
                 PlayGamesController.GetInstance.SaveDataInCloud();
             }
             SaveSystem.SaveBool(StringUtils.NO_ADS_PURCHASED, true);
+            if (AdController.Exists) AdController.GetInstance.RemovePurchasedAds();
             OnNoAdsPurchased?.Invoke();
         }
 

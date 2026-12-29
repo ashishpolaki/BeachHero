@@ -25,6 +25,7 @@ namespace BeachHero
         }
         private void OnClosePanelClick()
         {
+            NetworkController.CancelRetry();
             AudioController.GetInstance.PlaySound(AudioType.Swoosh);
             UIController.GetInstance.ScreenEvent(ScreenType.NoInternet, UIScreenEvent.Close);
         }
@@ -36,6 +37,7 @@ namespace BeachHero
         }
         private void OnBackClick()
         {
+            NetworkController.CancelRetry();
             AudioController.GetInstance.PlaySound(AudioType.Swoosh);
             UIController.GetInstance.ScreenEvent(ScreenType.NoInternet, UIScreenEvent.Close);
         }

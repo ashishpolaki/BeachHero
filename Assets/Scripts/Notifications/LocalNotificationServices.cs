@@ -166,7 +166,7 @@ namespace Shared.PushNotifications
                 authorizationGranted = request.Granted;
                 if (log)
                 {
-                    Debug.Log($"[Push] iOS authorization granted: {request.Granted}");
+                    DebugUtils.Log($"[Push] iOS authorization granted: {request.Granted}");
                 }
             }
         }
@@ -207,7 +207,7 @@ namespace Shared.PushNotifications
 
             if (log)
             {
-                Debug.Log($"[Push] Scheduled iOS notification '{request.Title}' ({notification.Identifier}) for {request.FireTimeUtc}.");
+                DebugUtils.Log($"[Push] Scheduled iOS notification '{request.Title}' ({notification.Identifier}) for {request.FireTimeUtc}.");
             }
 
             return notification.Identifier;

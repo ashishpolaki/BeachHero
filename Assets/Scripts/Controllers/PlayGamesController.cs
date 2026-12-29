@@ -209,7 +209,7 @@ namespace BeachHero
                     if (await Task.WhenAny(response.Task, Task.Delay(CloudTimeoutMs)) != response.Task)
                     {
                         scoreRetryAt = Time.unscaledTime + RetryDelaySeconds;
-                        Debug.LogWarning($"[PlayGamesController] No leaderboard callback within {CloudTimeoutMs / 1000}s for {leaderboardID}, score {total}. Will retry.");
+                        DebugUtils.LogWarning($"[PlayGamesController] No leaderboard callback within {CloudTimeoutMs / 1000}s for {leaderboardID}, score {total}. Will retry.");
                         return;
                     }
                     if (!await response.Task)
@@ -226,7 +226,7 @@ namespace BeachHero
             catch (Exception ex)
             {
                 scoreRetryAt = Time.unscaledTime + RetryDelaySeconds;
-                Debug.LogWarning($"[PlayGamesController] Exception submitting to {leaderboardID}: {ex}");
+                DebugUtils.LogWarning($"[PlayGamesController] Exception submitting to {leaderboardID}: {ex}");
             }
             finally
             {

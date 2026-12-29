@@ -295,7 +295,7 @@ public class EditorSceneController : MonoBehaviour
     {
         if (currentLevel == null || orderedSelectedCoins == null || orderedSelectedCoins.Count == 0)
         {
-            Debug.LogWarning("[EditorSceneController] No active level or selected coins to reorder.");
+            DebugUtils.LogWarning("[EditorSceneController] No active level or selected coins to reorder.");
             return;
         }
 
@@ -324,7 +324,7 @@ public class EditorSceneController : MonoBehaviour
         int fixedCoinIndex = allCollectables.IndexOf(selectedCollectables[0]);
         if (fixedCoinIndex < 0)
         {
-            Debug.LogWarning("[EditorSceneController] The fixed coin is not part of the active level.");
+            DebugUtils.LogWarning("[EditorSceneController] The fixed coin is not part of the active level.");
             return;
         }
 
@@ -364,7 +364,7 @@ public class EditorSceneController : MonoBehaviour
         AssetDatabase.SaveAssetIfDirty(currentLevel);
         Undo.CollapseUndoOperations(undoGroup);
 
-        Debug.Log(
+        DebugUtils.Log(
             $"[EditorSceneController] Reordered {selectedCollectables.Count} selected coin(s) from Collectables element {fixedCoinIndex + 1}.");
     }
     #endregion

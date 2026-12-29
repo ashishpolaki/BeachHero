@@ -16,28 +16,31 @@ namespace BeachHero
 
         public static bool IsInternetAvailable => Application.internetReachability != NetworkReachability.NotReachable;
 
-        public static void ShowNoInternetScreen(NetworkActionType actionType)
+        private static System.Action<GoogleMobileAds.Api.Reward> retryReward;
+
+        public static void CancelRetry()
         {
+            lastNetworkAction = NetworkActionType.None;
+            retryReward = null;
+        }
+
+        public static void ShowNoInternetScreen(NetworkActionType actionType,
+            System.Action<GoogleMobileAds.Api.Reward> reward = null)
+        {
+            retryReward = reward;
             lastNetworkAction = actionType;
             UIController.GetInstance.ScreenEvent(ScreenType.NoInternet, UIScreenEvent.Push);
         }
 
         public static void ExecuteRetry()
         {
-            switch (lastNetworkAction)
+            var retry = lastNetworkAction;
+            var reward = retryReward;
+            CancelRetry();
+            switch (retry)
             {
                 case NetworkActionType.RewardedAd:
-                    if (IsInternetAvailable)
-                    {
-                        if (AdController.GetInstance.IsRewardedADLoaded())
-                        {
-                            AdController.GetInstance.ShowRewardedAd();
-                        }
-                        else
-                        {
-                            AdController.GetInstance.RequestRewardedAD();
-                        }
-                    }
+                    AdController.GetInstance.ShowRewardedAd(reward);
                     break;
 
                 case NetworkActionType.Leaderboard:
@@ -51,8 +54,6 @@ namespace BeachHero
                     // Reserved for Store purchase retries
                     break;
             }
-
-            lastNetworkAction = NetworkActionType.None;
         }
     }
 }

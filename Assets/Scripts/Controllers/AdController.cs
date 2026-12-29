@@ -1,6 +1,5 @@
 using GoogleMobileAds.Api;
 using System;
-using System.Collections.Generic;
 using System.Collections;
 using UnityEngine;
 
@@ -13,10 +12,15 @@ namespace BeachHero
         private NativeOverlayAd _nativeOverlayAd;
         private RewardedAd rewardedAd;
 
-        private Action<Reward> pendingRewardCallback;
-        private Action onInterstitialClosed;
-        private bool isBannerActive = false;
-        private bool isRewardEarned = false;
+        private bool loadingReward, loadingInterstitial, loadingNative;
+        private bool showingReward, showingInterstitial;
+        private bool bannerWanted, bannerLoaded, bannerDeferredOffline;
+        private float bannerRetryAt;
+        private int nativeGeneration;
+        private bool wasOnline, wasEnabled, wasBannerEnabled, wasInterstitialEnabled;
+        private bool AdsEnabled => adsReady && RemoteConfig.GetInstance.IsAllAdsEnabled;
+        private bool AllowInterstitial => AdsEnabled && RemoteConfig.GetInstance.IsInterstitialAdsEnabled && !NoAdsPurchased();
+        private bool AllowBanner => AdsEnabled && RemoteConfig.GetInstance.IsBannerAdsEnabled && !NoAdsPurchased();
         private bool skipNextInterstitial = false;
         private int interstitialCounter = 0;
         private string gameName = "Beach Hero";
@@ -51,89 +55,157 @@ namespace BeachHero
 
         #region Initialize
 
+        private bool initializationStarted;
+        private bool adsReady;
+
         public void Init()
         {
+            if (initializationStarted)
+                return;
+
 #if UNITY_ANDROID
-            string appId = androidAppId;
-#elif UNITY_IPHONE
-		string appId = iosAppId; 
-#else
-		string appId = "unexpected_platform";
+            // Treat all players as children, including users whose age is unknown.
+            // Set these limits before initialization because adapters may preload ads.
+            var configuration = new RequestConfiguration
+            {
+                TagForChildDirectedTreatment = TagForChildDirectedTreatment.True,
+                MaxAdContentRating = MaxAdContentRating.G
+            };
+            MobileAds.SetRequestConfiguration(configuration);
 #endif
             MobileAds.SetiOSAppPauseOnBackground(true);
-
             MobileAds.RaiseAdEventsOnUnityMainThread = true;
-            // Initialize the Google Mobile Ads SDK.
-            MobileAds.Initialize((initStatus) =>
+            initializationStarted = true;
+            MobileAds.Initialize(async status =>
             {
-                Dictionary<string, AdapterStatus> map = initStatus.getAdapterStatusMap();
-                foreach (KeyValuePair<string, AdapterStatus> keyValuePair in map)
+                await Awaitable.MainThreadAsync();
+                if (this == null)
+                    return;
+
+                if (status == null)
                 {
-                    string className = keyValuePair.Key;
-                    AdapterStatus status = keyValuePair.Value;
-                    switch (status.InitializationState)
-                    {
-                        case AdapterState.NotReady:
-                            // The adapter initialization did not complete.
-                            break;
-                        case AdapterState.Ready:
-                            // The adapter was successfully initialized.
-                            break;
-                    }
+                    initializationStarted = false;
+                    DebugUtils.LogError("AdMob initialization failed.");
+                    return;
                 }
+
+#if UNITY_ANDROID
+                // Android requires initialization before changing the publisher first-party ID.
+                configuration.PublisherFirstPartyIdEnabled = false;
+                MobileAds.SetRequestConfiguration(configuration);
+#endif
+                adsReady = true;
+                SaveSystem.CloudProgressMerged += HandleCloudProgressMerged;
+                RefreshAvailability();
+                InvokeRepeating(nameof(RefreshAvailability), 2f, 2f);
             });
-            RequestADs();
         }
+
         private AdRequest CreateAdRequest()
         {
             AdRequest adRequest = new AdRequest();
             adRequest.Keywords.Add(gameName);
             return adRequest;
         }
+        private void RefreshAvailability()
+        {
+            bool online = NetworkController.IsInternetAvailable;
+            bool enabledNow = AdsEnabled;
+            bool bannerEnabled = enabledNow && RemoteConfig.GetInstance.IsBannerAdsEnabled;
+            bool interstitialEnabled = enabledNow && RemoteConfig.GetInstance.IsInterstitialAdsEnabled;
+            bool reconnect = online && !wasOnline;
+            if (!bannerEnabled && bannerView != null) DestroyBannerAd();
+            if (!interstitialEnabled && !showingInterstitial && interstitial != null)
+            {
+                interstitial.Destroy();
+                interstitial = null;
+            }
+            if (!enabledNow && (_nativeOverlayAd != null || loadingNative)) DestroyNativeAd();
+            if (!enabledNow && !showingReward && rewardedAd != null)
+            {
+                rewardedAd.Destroy();
+                rewardedAd = null;
+            }
+            if (online && enabledNow)
+            {
+                if (reconnect || !wasEnabled) RequestRewardedAD();
+                if (reconnect || (!wasInterstitialEnabled && interstitialEnabled)) RequestInterstitial();
+                if (bannerWanted && (reconnect || bannerDeferredOffline))
+                    ShowBanner();
+                else if (reconnect || (!wasBannerEnabled && bannerEnabled) ||
+                    (bannerEnabled && bannerRetryAt > 0 && Time.unscaledTime >= bannerRetryAt))
+                    RequestBanner();
+            }
+            wasOnline = online;
+            wasEnabled = enabledNow;
+            wasBannerEnabled = bannerEnabled;
+            wasInterstitialEnabled = interstitialEnabled;
+        }
+
         public void RequestADs()
         {
-            if (!NetworkController.IsInternetAvailable)
-            {
-                return;
-            }
-
-            // Request Banner Ad
             RequestBanner();
-
-            // Request Interstitial Ad
             RequestInterstitial();
-
-            // Request Rewarded Video Ad
             RequestRewardedAD();
+        }
 
-            // Request Native Overlay Ad
-            //  RequestNativeOverlay();
+        private void HandleCloudProgressMerged()
+        {
+            if (SaveSystem.CurrentData?.noAdsPurchased == true)
+                RemovePurchasedAds();
+        }
+
+        public void RemovePurchasedAds()
+        {
+            HideBanner();
+            DestroyBannerAd();
+            DestroyNativeAd();
+            if (!showingInterstitial)
+            {
+                interstitial?.Destroy();
+                interstitial = null;
+            }
+        }
+
+        private void OnDestroy()
+        {
+            adsReady = false;
+            SaveSystem.CloudProgressMerged -= HandleCloudProgressMerged;
+            CancelInvoke();
+            DestroyBannerAd();
+            DestroyNativeAd();
+            rewardedAd?.Destroy();
+            interstitial?.Destroy();
+            rewardedAd = null;
+            interstitial = null;
         }
         #endregion
 
         #region No Ads
         public bool NoAdsPurchased()
         {
-            return SaveSystem.LoadBool(StringUtils.NO_ADS_PURCHASED, false);
+            return SaveSystem.CurrentData?.noAdsPurchased == true ||
+                SaveSystem.LoadBool(StringUtils.NO_ADS_PURCHASED, false);
         }
         #endregion
 
         #region NativeOverlay AD
         public void RequestNativeOverlay()
         {
-            if (Application.internetReachability == NetworkReachability.NotReachable)
+            if (!AdsEnabled || loadingNative || NoAdsPurchased() || !NetworkController.IsInternetAvailable)
             {
                 return;
             }
             // These ad units are configured to always serve test ads.
 #if UNITY_ANDROID
             string _adUnitId = androidNativeOverlayAdId;
-#elif UNITY_IPHONE
+#elif UNITY_IOS
    string _adUnitId = iosNativeOverlayAdId;
 #else
    string _adUnitId = "unused";
 #endif
             // Clean up the old ad before loading a new one.
+            if (string.IsNullOrWhiteSpace(_adUnitId)) return;
             if (_nativeOverlayAd != null)
             {
                 DestroyNativeAd();
@@ -148,9 +220,22 @@ namespace BeachHero
                 MediaAspectRatio = MediaAspectRatio.Any,
             };
             // Send the request to load the ad.
+            int generation = nativeGeneration;
+            loadingNative = true;
             NativeOverlayAd.Load(_adUnitId, adRequest, options,
                 (NativeOverlayAd ad, LoadAdError error) =>
                 {
+                    if (this == null || generation != nativeGeneration)
+                    {
+                        ad?.Destroy();
+                        return;
+                    }
+                    loadingNative = false;
+                    if (!AdsEnabled || NoAdsPurchased())
+                    {
+                        ad?.Destroy();
+                        return;
+                    }
                     if (error != null)
                     {
                         DebugUtils.LogError("Native Overlay ad failed to load an ad " +
@@ -212,6 +297,7 @@ namespace BeachHero
         /// </summary>
         public void RenderNativeAd()
         {
+            if (!AdsEnabled || NoAdsPurchased()) return;
             if (_nativeOverlayAd != null)
             {
                 DebugUtils.Log("Rendering Native Overlay ad.");
@@ -240,6 +326,7 @@ namespace BeachHero
         /// </summary>
         public void ShowNativeAd()
         {
+            if (!AdsEnabled || NoAdsPurchased()) return;
             DebugUtils.Log("Showing Native Overlay ad.");
             if (_nativeOverlayAd != null)
             {
@@ -262,6 +349,8 @@ namespace BeachHero
         /// </summary>
         public void DestroyNativeAd()
         {
+            nativeGeneration++;
+            loadingNative = false;
             if (_nativeOverlayAd != null)
             {
                 DebugUtils.Log("Destroying native overlay ad.");
@@ -274,23 +363,17 @@ namespace BeachHero
         #region RewardedVideo AD
         public bool IsRewardedADLoaded()
         {
-            if (rewardedAd == null)
-            {
-                return false;
-            }
-            return rewardedAd.CanShowAd();
+            return AdsEnabled && !showingReward && rewardedAd != null && rewardedAd.CanShowAd();
         }
+
         public void RequestRewardedAD()
         {
-            if (!NetworkController.IsInternetAvailable)
-            {
+            if (!AdsEnabled || loadingReward || showingReward || !NetworkController.IsInternetAvailable || IsRewardedADLoaded())
                 return;
-            }
 
-            // These ad units are configured to always serve test ads.
 #if UNITY_ANDROID
             string _adUnitId = androidRewardedAdId;
-#elif UNITY_IPHONE
+#elif UNITY_IOS
   string _adUnitId = iosRewardedAdId;
 #else
    string _adUnitId = "unused";
@@ -301,7 +384,8 @@ namespace BeachHero
                 rewardedAd.Destroy();
                 rewardedAd = null;
             }
-            isRewardEarned = false;
+            if (string.IsNullOrWhiteSpace(_adUnitId)) return;
+            loadingReward = true;
 
             // create our request used to load the ad.
             var adRequest = new AdRequest();
@@ -311,6 +395,12 @@ namespace BeachHero
                 (RewardedAd ad, LoadAdError error) =>
                 {
                     // if error is not null, the load request failed.
+                    loadingReward = false;
+                    if (this == null || !AdsEnabled)
+                    {
+                        ad?.Destroy();
+                        return;
+                    }
                     if (error != null || ad == null)
                     {
                         DebugUtils.LogError("Rewarded ad failed to load an ad " +
@@ -326,30 +416,86 @@ namespace BeachHero
 
         public void ShowRewardedAd(Action<Reward> onUserEarnedReward = null)
         {
-            if (onUserEarnedReward != null)
-            {
-                pendingRewardCallback = onUserEarnedReward;
-            }
+            if (showingReward || showingInterstitial) return;
             if (!NetworkController.IsInternetAvailable)
             {
-                // Show no internet dialog
-                NetworkController.ShowNoInternetScreen(NetworkActionType.RewardedAd);
+                NetworkController.ShowNoInternetScreen(NetworkActionType.RewardedAd, onUserEarnedReward);
                 return;
             }
-            //If rewarded ad not loaded
-            if (rewardedAd == null || !rewardedAd.CanShowAd())
+            if (!IsRewardedADLoaded())
             {
                 RequestRewardedAD();
+                RewardUnavailable();
                 return;
             }
-            if (rewardedAd != null && rewardedAd.CanShowAd())
+
+            // Keep reward and completion state local to this particular impression.
+            var ad = rewardedAd;
+            showingReward = true;
+            bool finished = false;
+            bool closed = false;
+            bool delivered = false;
+            Reward earned = null;
+            void DeliverIfReady()
             {
-                rewardedAd.Show((Reward reward) =>
+                if (!closed || delivered || earned == null || this == null) return;
+                delivered = true;
+                StartCoroutine(IHandleRewardWithDelay(earned, onUserEarnedReward));
+            }
+            void Finish(bool failed)
+            {
+                if (finished || this == null) return;
+                finished = true;
+                showingReward = false;
+                rewardedAd = null;
+                ad.Destroy();
+                closed = !failed;
+                DeliverIfReady();
+                if (failed) RewardUnavailable();
+                RequestRewardedAD();
+            }
+            ad.OnAdFullScreenContentClosed += () => Finish(false);
+            ad.OnAdFullScreenContentFailed += error =>
+            {
+                DebugUtils.LogError("Rewarded ad failed to open: " + error);
+                Finish(true);
+            };
+            try
+            {
+                ad.Show(reward =>
                 {
-                    isRewardEarned = true;
+                    earned = reward;
+                    DeliverIfReady();
                 });
             }
+            catch (Exception error)
+            {
+                DebugUtils.LogException(error);
+                Finish(true);
+            }
         }
+
+        private static void RewardUnavailable()
+        {
+            const string message = "Video unavailable. Please try again later.";
+#if UNITY_ANDROID && !UNITY_EDITOR
+            using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+            using var activity = player.GetStatic<AndroidJavaObject>("currentActivity");
+            if (activity == null) return;
+            activity.Call("runOnUiThread", new AndroidJavaRunnable(() =>
+            {
+                using var unity = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+                using var current = unity.GetStatic<AndroidJavaObject>("currentActivity");
+                if (current == null) return;
+                using var toast = new AndroidJavaClass("android.widget.Toast");
+                using var notice = toast.CallStatic<AndroidJavaObject>("makeText", current, message, 0);
+                notice.Call("show");
+            }));
+#else
+            DebugUtils.Log(message);
+#endif
+        }
+
         private void RegisterEventHandlers(RewardedAd ad)
         {
             // Raised when the ad is estimated to have earned money.
@@ -374,52 +520,27 @@ namespace BeachHero
             {
                 DebugUtils.Log("Rewarded ad full screen content opened.");
             };
-            // Raised when the ad closed full screen content.
-            ad.OnAdFullScreenContentClosed += () =>
-            {
-                if (isRewardEarned)
-                {
-                    // TODO: Reward the user.
-                    StartCoroutine(IHandleRewardWithDelay(ad.GetRewardItem()));
-                }
-                RequestRewardedAD();
-                DebugUtils.Log("Rewarded ad full screen content closed.");
-            };
-            // Raised when the ad failed to open full screen content.
-            ad.OnAdFullScreenContentFailed += (AdError error) =>
-            {
-                RequestRewardedAD();
-                DebugUtils.LogError("Rewarded ad failed to open full screen content " +
-                               "with error : " + error);
-            };
         }
 
-        IEnumerator IHandleRewardWithDelay(Reward reward)
+        private IEnumerator IHandleRewardWithDelay(Reward reward, Action<Reward> callback)
         {
-            yield return new WaitForSeconds(0.05f);
+            yield return new WaitForSecondsRealtime(0.05f);
             interstitialCounter = 0;
             skipNextInterstitial = true;
-            pendingRewardCallback?.Invoke(reward);
-            pendingRewardCallback = null;
+            callback?.Invoke(reward);
         }
         #endregion
 
         #region Interstitial AD
         public void RequestInterstitial()
         {
-            if (!NetworkController.IsInternetAvailable || NoAdsPurchased())
-            {
+            if (!AllowInterstitial || loadingInterstitial || showingInterstitial ||
+                !NetworkController.IsInternetAvailable || (interstitial != null && interstitial.CanShowAd()))
                 return;
-            }
-            //Check Remote COnfig
-            if (!RemoteConfig.GetInstance.IsAllAdsEnabled || !RemoteConfig.GetInstance.IsInterstitialAdsEnabled)
-            {
-                return;
-            }
-            // These ad units are configured to always serve test ads.
+
 #if UNITY_ANDROID
             string adUnitId = androidInterstitialAdId;
-#elif UNITY_IPHONE
+#elif UNITY_IOS
 		string adUnitId = iosInterstitialAdID;
 #else
 		string adUnitId = "unused";
@@ -434,12 +555,21 @@ namespace BeachHero
             var adRequest = CreateAdRequest();
 
             // send the request to load the ad.
+            if (string.IsNullOrWhiteSpace(adUnitId)) return;
+            loadingInterstitial = true;
             InterstitialAd.Load(adUnitId, adRequest,
                 (InterstitialAd ad, LoadAdError error) =>
                 {
                     // if error is not null, the load request failed.
+                    loadingInterstitial = false;
+                    if (this == null || !AllowInterstitial)
+                    {
+                        ad?.Destroy();
+                        return;
+                    }
                     if (error != null || ad == null)
                     {
+                        DebugUtils.LogError("Interstitial load failed: " + error);
                         return;
                     }
 
@@ -449,18 +579,45 @@ namespace BeachHero
         }
         public void ShowInterstitialAd(Action action = null)
         {
-            if (action != null)
+            if (showingInterstitial) return;
+            if (!AllowInterstitial || showingReward || !NetworkController.IsInternetAvailable ||
+                interstitial == null || !interstitial.CanShowAd())
             {
-                onInterstitialClosed = action;
+                action?.Invoke();
+                return;
             }
-            if (interstitial != null && interstitial.CanShowAd())
+            var ad = interstitial;
+            showingInterstitial = true;
+            bool finished = false;
+            void Finish()
             {
-                interstitial.Show();
+                if (finished || this == null) return;
+                finished = true;
+                showingInterstitial = false;
+                interstitial = null;
+                try { action?.Invoke(); }
+                finally
+                {
+                    ad.Destroy();
+                    if (this != null) RequestInterstitial();
+                }
+            }
+            ad.OnAdFullScreenContentClosed += Finish;
+            ad.OnAdFullScreenContentFailed += error =>
+            {
+                DebugUtils.LogError("Interstitial failed to open: " + error);
+                Finish();
+            };
+            try { ad.Show(); }
+            catch (Exception error)
+            {
+                DebugUtils.LogException(error);
+                Finish();
             }
         }
         public bool ShouldShowInterstitial()
         {
-            if (!NetworkController.IsInternetAvailable || NoAdsPurchased())
+            if (!adsReady || showingInterstitial || showingReward || !NetworkController.IsInternetAvailable || NoAdsPurchased())
             {
                 return false;
             }
@@ -521,117 +678,61 @@ namespace BeachHero
             {
                 DebugUtils.Log("Interstitial ad full screen content opened.");
             };
-            // Raised when the ad closed full screen content.
-            interstitialAd.OnAdFullScreenContentClosed += () =>
-            {
-                RequestInterstitial();
-                //Fade Black Screen
-                onInterstitialClosed?.Invoke();
-                onInterstitialClosed = null;
-                DebugUtils.Log("Interstitial ad full screen content closed.");
-            };
-            // Raised when the ad failed to open full screen content.
-            interstitialAd.OnAdFullScreenContentFailed += (AdError error) =>
-            {
-                RequestInterstitial();
-                DebugUtils.LogError("Interstitial ad failed to open full screen content " +
-                               "with error : " + error);
-            };
         }
         #endregion
 
         #region Banner AD
         public void RequestBanner()
         {
-            if (!NetworkController.IsInternetAvailable || NoAdsPurchased())
-            {
-                return;
-            }
-
-            //Check Remote COnfig
-            if (!RemoteConfig.GetInstance.IsAllAdsEnabled || !RemoteConfig.GetInstance.IsBannerAdsEnabled)
-            {
-                return;
-            }
-
-            if (bannerView == null)
-            {
+            if (!AllowBanner || !NetworkController.IsInternetAvailable || bannerView != null ||
+                Time.unscaledTime < bannerRetryAt) return;
+            bannerRetryAt = 0;
 #if UNITY_ANDROID
-                string _adUnitId = androidBannerAdId;
-#elif UNITY_IPHONE
+            string _adUnitId = androidBannerAdId;
+#elif UNITY_IOS
    string _adUnitId = iosBannerAdId;
 #else
    string _adUnitId = "unused";
 #endif
-                bannerView = new BannerView(_adUnitId, AdSize.Banner, AdPosition.Bottom);
-                BannerAddListeners();
-                bannerView.LoadAd(CreateAdRequest());
-                HideBanner();
-            }
+            if (string.IsNullOrWhiteSpace(_adUnitId)) return;
+            bannerView = new BannerView(_adUnitId, AdSize.Banner, AdPosition.Bottom);
+            BannerAddListeners();
+            bannerView.Hide();
+            bannerView.LoadAd(CreateAdRequest());
         }
-
 
         public void HideBanner()
         {
-            if (!NetworkController.IsInternetAvailable || NoAdsPurchased())
-            {
-                return;
-            }
-
-            //Check Remote COnfig
-            if (!RemoteConfig.GetInstance.IsAllAdsEnabled || !RemoteConfig.GetInstance.IsBannerAdsEnabled)
-            {
-                return;
-            }
-
-            if (bannerView != null)
-            {
-                isBannerActive = false;
-                bannerView.Hide();
-            }
+            bannerWanted = false;
+            bannerDeferredOffline = false;
+            bannerView?.Hide();
         }
 
         public void ShowBanner()
         {
-            if (!NetworkController.IsInternetAvailable || NoAdsPurchased())
+            bannerWanted = true;
+            // A short disconnect can happen entirely between availability checks.
+            bannerDeferredOffline = !NetworkController.IsInternetAvailable;
+            if (!AllowBanner || bannerDeferredOffline ||
+                GameController.GetInstance.HighestCompletedLevelIndex + 1 < RemoteConfig.GetInstance.AdsStartLevel)
             {
+                bannerView?.Hide();
                 return;
             }
-
-            //Check Remote COnfig
-            if (!RemoteConfig.GetInstance.IsAllAdsEnabled || !RemoteConfig.GetInstance.IsBannerAdsEnabled)
-            {
-                return;
-            }
-            if (GameController.GetInstance.HighestCompletedLevelIndex + 1 < RemoteConfig.GetInstance.AdsStartLevel)
-            {
-                return;
-            }
-
-            //  if (AllStringConstants.isTutorialInProgress)
-            //     return;
-            if (bannerView != null && !isBannerActive)
-            {
-                bannerView.Show();
-                isBannerActive = true;
-            }
-            else
-            {
-                RequestBanner();
-            }
+            if (bannerView == null) RequestBanner();
+            else if (bannerLoaded) bannerView.Show();
         }
 
-
-        /// <summary>
-        /// Destroys the banner view.
-        /// </summary>
         public void DestroyBannerAd()
         {
-            if (bannerView != null)
-            {
-                bannerView.Destroy();
-                bannerView = null;
-            }
+            bannerRetryAt = 0;
+            bannerLoaded = false;
+            var view = bannerView;
+            bannerView = null;
+            if (view == null) return;
+            view.OnBannerAdLoaded -= HandleOnAdLoaded;
+            view.OnBannerAdLoadFailed -= HandleOnAdLoadFailed;
+            view.Destroy();
         }
 
         private void BannerAddListeners()
@@ -657,11 +758,17 @@ namespace BeachHero
 
         private void HandleOnAdLoaded()
         {
-            DebugUtils.Log("Banner ad loaded successfully.");
+            if (this == null || bannerView == null) return;
+            bannerLoaded = true;
+            if (bannerWanted) ShowBanner();
+            else bannerView.Hide();
         }
         private void HandleOnAdLoadFailed(LoadAdError loadAdError)
         {
-            DebugUtils.LogError("Banner ad failed to load: " + loadAdError.GetMessage());
+            if (this == null || bannerView == null) return;
+            DebugUtils.LogError("Banner ad failed to load: " + loadAdError);
+            DestroyBannerAd();
+            bannerRetryAt = Time.unscaledTime + 30f;
         }
         private void HandleOnAdPaid(AdValue adValue)
         {
